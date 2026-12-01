@@ -102,7 +102,7 @@ def _warn_missing_anonymous_user(username: str) -> None:
     """Log the missing anonymous user once per process to avoid flooding logs."""
     logger.warning(
         "Anonymous user %r does not exist; denying object permissions for anonymous users. "
-        "Run `manage.py migrate` to recreate it, or set GUARDIAN_ANONYMOUS_USER_NAME = None "
+        "Run `manage.py migrate` to recreate it, or set ANONYMOUS_USER_NAME = None "
         "to disable anonymous user support.",
         username,
     )
