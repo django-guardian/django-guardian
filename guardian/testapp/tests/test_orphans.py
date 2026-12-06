@@ -98,6 +98,18 @@ class OrphanedObjectPermissionsTest(TestCase):
         self.assertEqual(self._permission_count(), before - orphans)
         self.assertEqual(self._get_current_orphan_count(), 0)
 
+    def test_clean_perms_keeps_a_permission_the_database_matches_but_python_does_not(self):
+        # A case-insensitive collation finds the object of object_pk "abc" when
+        # its pk is "ABC", as the generic foreign key does; the permission is
+        # no orphan. Simulated here by a pk comparison that never matches.
+        self._assign_on_new_objects(2)
+        orphans = self._create_orphan_permissions(count=2)
+        before = self._permission_count()
+        pk_field = ContentType._meta.pk
+        with patch.object(type(pk_field), "to_python", lambda self, value: f"other-{value}"):
+            self.assertEqual(clean_orphan_obj_perms(), orphans)
+        self.assertEqual(self._permission_count(), before - orphans)
+
     def _permission_count(self):
         from guardian.models import GroupObjectPermission, UserObjectPermission
 
