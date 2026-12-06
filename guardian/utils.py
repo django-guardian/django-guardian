@@ -5,6 +5,7 @@ Functions defined within this module are a part of django-guardian's internal fu
 and be considered unstable; their APIs may change in any future releases.
 """
 
+from collections import defaultdict
 import gc
 from itertools import chain
 import logging
@@ -17,6 +18,7 @@ from django.apps import apps as django_apps
 from django.conf import settings
 from django.contrib.auth import REDIRECT_FIELD_NAME, get_user_model
 from django.contrib.auth.models import AnonymousUser
+from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db.models import Model, QuerySet
@@ -247,6 +249,43 @@ def get_obj_perm_model_by_conf(setting_name: str) -> type[Model]:
         ) from e
 
 
+# How many object pks one existence query of _orphans looks up, well below
+# SQLite's limit on bound parameters.
+_ORPHAN_LOOKUP_CHUNK = 500
+
+
+def _orphans(perms: list) -> set[int]:
+    """The ``id()`` of each object permission in ``perms`` whose object is gone.
+
+    The same check as ``perm.content_object is None``, but with one query per
+    content type (per ``_ORPHAN_LOOKUP_CHUNK`` objects) instead of one per
+    permission. A content type whose model no longer exists has only orphans.
+    Permissions with a direct foreign key are checked one by one, as before.
+    """
+    from guardian.models.models import BaseGenericObjectPermission
+
+    orphans: set[int] = set()
+    # by database too: the generic foreign key looks in the permission's own
+    by_type: dict[tuple[str | None, int], list] = defaultdict(list)
+    for perm in perms:
+        if isinstance(perm, BaseGenericObjectPermission):
+            by_type[(perm._state.db, perm.content_type_id)].append(perm)
+        elif perm.content_object is None:
+            orphans.add(id(perm))
+    for (using, content_type_id), typed in by_type.items():
+        model = ContentType.objects.db_manager(using).get_for_id(content_type_id).model_class()
+        if model is None:
+            orphans.update(id(perm) for perm in typed)
+            continue
+        pk_field = model._meta.pk
+        objects = model._base_manager.using(using)
+        for start in range(0, len(typed), _ORPHAN_LOOKUP_CHUNK):
+            chunk = typed[start : start + _ORPHAN_LOOKUP_CHUNK]
+            existing = set(objects.filter(pk__in=[perm.object_pk for perm in chunk]).values_list("pk", flat=True))
+            orphans.update(id(perm) for perm in chunk if pk_field.to_python(perm.object_pk) not in existing)
+    return orphans
+
+
 def clean_orphan_obj_perms(
     batch_size: int | None = None,
     max_batches: int | None = None,
@@ -275,13 +314,16 @@ def clean_orphan_obj_perms(
             )
         )
 
-        for obj in all_objs:
+        orphans: set[int] = set()
+        for index, obj in enumerate(all_objs):
             if max_duration_secs is not None and (time.monotonic() - start_time >= max_duration_secs):
                 logger.info(f"Time limit of {max_duration_secs}s reached.")
                 break
 
+            if index % _ORPHAN_LOOKUP_CHUNK == 0:
+                orphans = _orphans(all_objs[index : index + _ORPHAN_LOOKUP_CHUNK])
             scanned += 1
-            if obj.content_object is None:
+            if id(obj) in orphans:
                 logger.debug("Removing %s (pk=%d)", obj, obj.pk)
                 obj.delete()
                 deleted += 1
@@ -338,7 +380,8 @@ def clean_orphan_obj_perms(
             user_processed += len(user_batch)
             user_remaining -= len(user_batch)
 
-            orphan_pks = [obj.pk for obj in user_batch if obj.content_object is None]
+            orphans = _orphans(user_batch)
+            orphan_pks = [obj.pk for obj in user_batch if id(obj) in orphans]
 
             if orphan_pks:
                 logger.info(
@@ -390,7 +433,8 @@ def clean_orphan_obj_perms(
                 group_processed += len(group_batch)
                 group_remaining -= len(group_batch)
 
-                orphan_pks = [obj.pk for obj in group_batch if obj.content_object is None]
+                orphans = _orphans(group_batch)
+                orphan_pks = [obj.pk for obj in group_batch if id(obj) in orphans]
 
                 if orphan_pks:
                     logger.info(
