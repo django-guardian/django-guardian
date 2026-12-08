@@ -110,6 +110,27 @@ class OrphanedObjectPermissionsTest(TestCase):
             self.assertEqual(clean_orphan_obj_perms(), orphans)
         self.assertEqual(self._permission_count(), before - orphans)
 
+    def test_clean_perms_keeps_permissions_of_a_content_type_without_a_model(self):
+        # A content type whose model is gone (an app out of INSTALLED_APPS, the
+        # wrong settings module, a renamed model) is not proof that its objects
+        # are gone. Each permission is checked as before: the generic foreign
+        # key cannot load it and raises, and nothing is deleted.
+        from django.contrib.auth.models import Permission
+
+        from guardian.models import UserObjectPermission
+
+        stale = ContentType.objects.create(app_label="gone-for-guardian-tests", model="gone")
+        permission = Permission.objects.create(codename="change_gone", name="Can change gone", content_type=stale)
+        UserObjectPermission.objects.bulk_create(
+            [UserObjectPermission(user=self.user, permission=permission, content_type=stale, object_pk="1")]
+        )
+        before = self._permission_count()
+        for batch_size in (None, 10):
+            with self.subTest(batch_size=batch_size):
+                with self.assertRaises(AttributeError):
+                    clean_orphan_obj_perms(batch_size=batch_size)
+                self.assertEqual(self._permission_count(), before)
+
     def _permission_count(self):
         from guardian.models import GroupObjectPermission, UserObjectPermission
 

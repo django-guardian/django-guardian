@@ -260,13 +260,15 @@ def _orphans(perms: list) -> set[int]:
     The same check as ``perm.content_object is None``, but with one query per
     content type (per ``_ORPHAN_LOOKUP_CHUNK`` objects) for the objects that
     exist instead of one per permission; only a permission whose object was
-    not found is checked on its own, as before. A content type whose model no longer exists has only orphans.
-    Permissions with a direct foreign key are checked one by one, as before.
+    not found is checked on its own, as before. Permissions with a direct
+    foreign key, and those of a content type whose model no longer exists, are
+    checked one by one, as before.
     """
     from guardian.models.models import BaseGenericObjectPermission
 
     orphans: set[int] = set()
-    # by database too: the generic foreign key looks in the permission's own
+    # Grouped by database too: the generic foreign key looks in the
+    # permission's own database.
     by_type: dict[tuple[str | None, int], list] = defaultdict(list)
     for perm in perms:
         if isinstance(perm, BaseGenericObjectPermission):
@@ -276,7 +278,10 @@ def _orphans(perms: list) -> set[int]:
     for (using, content_type_id), typed in by_type.items():
         model = ContentType.objects.db_manager(using).get_for_id(content_type_id).model_class()
         if model is None:
-            orphans.update(id(perm) for perm in typed)
+            # Nothing to query in bulk. A missing model does not prove the
+            # objects are gone (an app left out of INSTALLED_APPS, a renamed
+            # model), so each permission is checked as before.
+            orphans.update(id(perm) for perm in typed if perm.content_object is None)
             continue
         pk_field = model._meta.pk
         objects = model._base_manager.using(using)
