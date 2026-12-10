@@ -198,7 +198,7 @@ class GroupObjectPermission(GroupObjectPermissionAbstract):
         indexes = [
             models.Index(fields=["permission", "group", "content_type", "object_pk"]),
             models.Index(fields=["group", "content_type", "object_pk"]),
-            # See the matching entry on UserObjectPermissionBase: a lookup by
+            # See the matching entry on UserObjectPermission: a lookup by
             # content type and object alone cannot use the principal-first
             # indexes.
             models.Index(fields=["content_type", "object_pk"], name="guardian_gr_content_ae6aec_idx"),
