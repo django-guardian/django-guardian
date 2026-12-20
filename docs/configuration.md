@@ -125,6 +125,14 @@ your environment.
 
 Defaults to `"AnonymousUser"`.
 
+!!! note "Missing anonymous user"
+
+    If the anonymous user row does not exist (for example, after a database
+    restore), read checks for `AnonymousUser` deny access and log a warning
+    once per process instead of raising `DoesNotExist`. Running
+    `manage.py migrate` recreates the row. Assigning or removing permissions
+    for `AnonymousUser` still raises.
+
 
 !!! tip
     [Django's docs on substituting a custom user model](https://docs.djangoproject.com/en/stable/topics/auth/customizing/#substituting-a-custom-user-model)
