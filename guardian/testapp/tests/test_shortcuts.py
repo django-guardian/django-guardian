@@ -1124,7 +1124,7 @@ class GetObjectsForUser(TestCase):
 
     @mock.patch("guardian.shortcuts.guardian_settings.LEGACY_INACTIVE_USER_OBJECTS", True)
     def test_inactive_user_legacy(self):
-        # Legacy (pre-3.5.3) behaviour: inactive users get objects like active users.
+        # Legacy (pre-3.5.4) behaviour: inactive users get objects like active users.
         obj1 = ContentType.objects.create(model="foo", app_label="guardian-tests")
         assign_perm("change_contenttype", self.user, obj1)
         self.user.is_active = False

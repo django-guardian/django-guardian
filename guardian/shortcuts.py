@@ -697,7 +697,7 @@ def get_objects_for_user(
     Note: Inactive users
         For inactive users (`is_active=False`), including inactive superusers,
         an empty QuerySet is returned, matching `user.has_perm()`. Setting
-        `GUARDIAN_LEGACY_INACTIVE_USER_OBJECTS = True` restores the pre-3.5.3
+        `GUARDIAN_LEGACY_INACTIVE_USER_OBJECTS = True` restores the pre-3.5.4
         behaviour; it is deprecated and will be removed in 3.6.0.
 
     Note: Primary key types
