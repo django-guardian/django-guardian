@@ -14,18 +14,18 @@ env:
 
 jobs:
   pre-commit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
     - name: Checkout code
       uses: actions/checkout@v7.0.1
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v10.3.0
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         enable-cache: true
 
     - name: Install Python
-      uses: actions/setup-python@v7.0.0
+      uses: actions/setup-python@v7.1.0
       with:
         python-version: '3.13'
 
@@ -36,7 +36,7 @@ jobs:
       run: pre-commit run --all-files
 
   tests:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: pre-commit
     strategy:
       fail-fast: false
@@ -73,7 +73,7 @@ jobs:
       uses: actions/checkout@v7.0.1
 
     - name: Install uv
-      uses: astral-sh/setup-uv@v10.3.0
+      uses: astral-sh/setup-uv@v10.4.2
       with:
         enable-cache: true
         cache-dependency-glob: pyproject.toml

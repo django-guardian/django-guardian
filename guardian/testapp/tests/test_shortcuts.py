@@ -41,6 +41,7 @@ from guardian.testapp.models import (
     TextPKModel,
     UUIDPKModel,
 )
+from guardian.testapp.tests.conf import delete_anonymous_user
 from guardian.testapp.tests.test_core import ObjectPermissionTestCase
 from guardian.utils import get_anonymous_user
 
@@ -528,6 +529,30 @@ class GetPermsTest(ObjectPermissionTestCase):
         perms = get_perms(self.user, self.ctype)
         for perm in perms_to_assign:
             self.assertTrue(perm in perms)
+
+
+class AnonymousUnavailablePermsTest(ObjectPermissionTestCase):
+    """Read shortcuts return no permissions instead of raising DoesNotExist (#1047)."""
+
+    def assert_no_perms(self):
+        anon = AnonymousUser()
+        self.assertEqual(get_perms(anon, self.ctype), [])
+        self.assertEqual(list(get_user_perms(anon, self.ctype)), [])
+        self.assertEqual(list(get_group_perms(anon, self.ctype)), [])
+
+    def test_anonymous_disabled(self):
+        with mock.patch("guardian.conf.settings.ANONYMOUS_USER_NAME", None):
+            self.assert_no_perms()
+
+    def test_anonymous_missing_row(self):
+        delete_anonymous_user()
+        with self.assertLogs("guardian.utils", level="WARNING"):
+            self.assert_no_perms()
+
+    def test_anonymous_available(self):
+        assign_perm("change_contenttype", AnonymousUser(), self.ctype)
+        self.assertEqual(get_perms(AnonymousUser(), self.ctype), ["change_contenttype"])
+        self.assertEqual(list(get_user_perms(AnonymousUser(), self.ctype)), ["change_contenttype"])
 
 
 class GetUsersWithPermsTest(TestCase):
@@ -1142,6 +1167,19 @@ class GetObjectsForUser(TestCase):
             objects = get_objects_for_user(self.user, ["contenttypes.change_contenttype"], ContentType.objects.all())
         self.assertEqual(set(objects), {obj1})
 
+    def test_anonymous_disabled_returns_empty_queryset(self):
+        ContentType.objects.create(model="foo", app_label="guardian-tests")
+        with mock.patch("guardian.conf.settings.ANONYMOUS_USER_NAME", None):
+            objects = get_objects_for_user(AnonymousUser(), ["contenttypes.change_contenttype"], ContentType)
+        self.assertEqual(set(), set(objects))
+
+    def test_anonymous_missing_row_returns_empty_queryset(self):
+        delete_anonymous_user()
+        ContentType.objects.create(model="foo", app_label="guardian-tests")
+        with self.assertLogs("guardian.utils", level="WARNING"):
+            objects = get_objects_for_user(AnonymousUser(), ["contenttypes.change_contenttype"], ContentType)
+        self.assertEqual(set(), set(objects))
+
     def test_mixed_perms(self):
         codenames = [
             get_user_permission_full_codename("change"),
@@ -1486,6 +1524,92 @@ class GetObjectsForUser(TestCase):
             warnings.simplefilter("error", DeprecationWarning)
             get_objects_for_user(self.user, perms, use_groups=False)
             get_objects_for_user(self.user, perms[:2])
+
+    def _create_same_app_can_publish_perms(self):
+        """The same custom codename on two models of one app (GHSA-3m3v-3wmf-wr4c)"""
+        Group.objects.create(name="other group")
+        return {
+            model: Permission.objects.create(
+                codename="can_publish",
+                name="Can publish",
+                content_type=ContentType.objects.get_for_model(model),
+            )
+            for model in (Group, Permission)
+        }
+
+    def test_global_perm_with_same_codename_on_another_model_of_the_app(self):
+        perms = self._create_same_app_can_publish_perms()
+        self.user.user_permissions.add(perms[Permission])
+
+        objects = get_objects_for_user(self.user, "can_publish", klass=Group)
+        self.assertEqual(set(objects), set())
+
+    def test_group_global_perm_with_same_codename_on_another_model_of_the_app(self):
+        perms = self._create_same_app_can_publish_perms()
+        self.group.permissions.add(perms[Permission])
+        self.user.groups.add(self.group)
+
+        objects = get_objects_for_user(self.user, "can_publish", klass=Group)
+        self.assertEqual(set(objects), set())
+
+    def test_global_perm_with_same_codename_on_the_requested_model(self):
+        perms = self._create_same_app_can_publish_perms()
+        self.user.user_permissions.add(perms[Group])
+
+        objects = get_objects_for_user(self.user, "can_publish", klass=Group)
+        self.assertEqual(set(objects), set(Group.objects.all()))
+
+    def test_group_global_perm_with_same_codename_on_the_requested_model(self):
+        perms = self._create_same_app_can_publish_perms()
+        self.group.permissions.add(perms[Group])
+        self.user.groups.add(self.group)
+
+        objects = get_objects_for_user(self.user, "can_publish", klass=Group)
+        self.assertEqual(set(objects), set(Group.objects.all()))
+
+    def test_global_perm_on_another_model_keeps_object_perms(self):
+        perms = self._create_same_app_can_publish_perms()
+        self.user.user_permissions.add(perms[Permission])
+        assign_perm("can_publish", self.user, self.group)
+        assign_perm("auth.change_group", self.user)
+
+        objects = get_objects_for_user(self.user, "can_publish", klass=Group)
+        self.assertEqual(set(objects), {self.group})
+        objects = get_objects_for_user(self.user, ["can_publish", "change_group"], klass=Group)
+        self.assertEqual(set(objects), {self.group})
+        objects = get_objects_for_user(self.user, ["can_publish", "change_group"], klass=Group, any_perm=True)
+        self.assertEqual(set(objects), set(Group.objects.all()))
+
+    def test_global_perm_of_proxy_model(self):
+        from django.apps import apps
+
+        class ProxyGroup(Group):
+            class Meta:
+                proxy = True
+                app_label = "auth"
+
+        try:
+            perm = Permission.objects.create(
+                codename="publish_proxygroup",
+                name="Can publish proxy group",
+                content_type=ContentType.objects.get_for_model(ProxyGroup, for_concrete_model=False),
+            )
+            self.user.user_permissions.add(perm)
+
+            objects = get_objects_for_user(self.user, "publish_proxygroup", klass=ProxyGroup)
+            self.assertEqual(set(objects), set(ProxyGroup.objects.all()))
+            # The proxy's permission does not reach the concrete model
+            objects = get_objects_for_user(self.user, "publish_proxygroup", klass=Group)
+            self.assertEqual(set(objects), set())
+        finally:
+            apps.all_models["auth"].pop("proxygroup", None)
+            apps.clear_cache()
+
+    def test_global_perm_granted_by_backend_without_permission_rows(self):
+        # Permissions a custom backend grants without Permission rows cannot collide and keep working.
+        with mock.patch.object(self.user, "has_perm", return_value=True):
+            objects = get_objects_for_user(self.user, "virtual_perm", klass=Group)
+        self.assertEqual(set(objects), set(Group.objects.all()))
 
     def test_varchar_primary_key(self):
         """

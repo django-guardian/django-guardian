@@ -37,7 +37,7 @@ from guardian.exceptions import (
     WrongAppError,
 )
 from guardian.utils import (
-    get_anonymous_user,
+    get_anonymous_user_or_none,
     get_group_obj_perms_model,
     get_identity,
     get_user_obj_perms_model,
@@ -270,6 +270,7 @@ def get_perms(user_or_group: Any, obj: Model) -> list[str]:
     Note:
         For inactive users (is_active=False), returns empty list [].
         For superusers, returns all available permissions for the object's model.
+        For `AnonymousUser` when anonymous support is unavailable, returns empty list [].
     """
     check = ObjectPermissionChecker(user_or_group)
     return check.get_perms(obj)
@@ -292,6 +293,7 @@ def get_user_perms(user: Any, obj: Model) -> QuerySet:
     Note:
         For inactive users (is_active=False), returns empty QuerySet.
         Return type is QuerySet, not list (unlike get_perms()).
+        For `AnonymousUser` when anonymous support is unavailable, returns empty QuerySet.
     """
     check = ObjectPermissionChecker(user)
     return check.get_user_perms(obj)
@@ -316,6 +318,7 @@ def get_group_perms(user_or_group: Any, obj: Model) -> QuerySet[Permission]:
         For inactive users (is_active=False), returns empty QuerySet.
         Return type is QuerySet, not list (unlike get_perms()).
         Does NOT include direct user permissions.
+        For `AnonymousUser` when anonymous support is unavailable, returns empty QuerySet.
     """
     check = ObjectPermissionChecker(user_or_group)
     return check.get_group_perms(obj)
@@ -562,6 +565,36 @@ def _compute_queryset(
     return ctype, queryset
 
 
+def _get_user_global_perms(user: Any, ctype: ContentType, model: type[Model], codenames: set[str]) -> set[str]:
+    """Return the codenames `user` holds as global permissions of `model`.
+
+    `user.has_perm` only sees `<app_label>.<codename>`, so a codename that also belongs to another
+    model of the same app counts only if the user, directly or through a group, holds it for `model`.
+    """
+    global_perms = {code for code in codenames if user.has_perm(ctype.app_label + "." + code)}
+    if not global_perms:
+        return global_perms
+
+    # The model's own content type covers proxy models, whose permissions Django stores on the proxy.
+    model_ctypes = Q(content_type=ctype) | Q(
+        content_type__app_label=model._meta.app_label, content_type__model=model._meta.model_name
+    )
+    foreign_codenames = set(
+        Permission.objects.filter(content_type__app_label=ctype.app_label, codename__in=global_perms)
+        .exclude(model_ctypes)
+        .values_list("codename", flat=True)
+    )
+    if not foreign_codenames:
+        return global_perms
+
+    held_codenames = set(
+        Permission.objects.filter(model_ctypes, codename__in=foreign_codenames)
+        .filter(Q(pk__in=user.user_permissions.values("pk")) | Q(group__in=user.groups.all()))
+        .values_list("codename", flat=True)
+    )
+    return global_perms - (foreign_codenames - held_codenames)
+
+
 def get_objects_for_user(
     user: Any,
     perms: str | list[str],
@@ -683,9 +716,12 @@ def get_objects_for_user(
 
     # Check if the user is anonymous. The
     # django.contrib.auth.models.AnonymousUser object doesn't work for queries
-    # and it's nice to be able to pass in request.user blindly.
+    # and it's nice to be able to pass in request.user blindly. If anonymous
+    # support is disabled or the anonymous user row is missing, they get nothing.
     if user.is_anonymous:
-        user = get_anonymous_user()
+        user = get_anonymous_user_or_none()
+        if user is None:
+            return queryset.none()
 
     # Inactive users get no objects, the same way ObjectPermissionChecker and
     # ObjectPermissionBackend deny them every permission. This is checked after
@@ -708,7 +744,7 @@ def get_objects_for_user(
     has_global_perms = False
     # a superuser has by default assigned global perms for any
     if accept_global_perms and with_superuser:
-        global_perms = {code for code in codenames if user.has_perm(ctype.app_label + "." + code)}
+        global_perms = _get_user_global_perms(user, ctype, queryset.model, codenames)
         for code in global_perms:
             codenames.remove(code)
         # prerequisite: there must be elements in global_perms otherwise just follow the procedure for
