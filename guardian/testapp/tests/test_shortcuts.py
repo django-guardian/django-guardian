@@ -1485,27 +1485,6 @@ class GetObjectsForUser(TestCase):
             objects = get_objects_for_user(self.user, "virtual_perm", klass=Group)
         self.assertEqual(set(objects), set(Group.objects.all()))
 
-    @mock.patch("guardian.shortcuts.guardian_settings.LEGACY_GLOBAL_PERMS_BY_APP_LABEL", True)
-    def test_global_perm_with_same_codename_on_another_model_of_the_app_legacy(self):
-        # Legacy (pre-3.5.3) behaviour: the codename is matched by app label only.
-        perms = self._create_same_app_can_publish_perms()
-        self.user.user_permissions.add(perms[Permission])
-
-        with self.assertWarns(DeprecationWarning):
-            objects = get_objects_for_user(self.user, "can_publish", klass=Group)
-        self.assertEqual(set(objects), set(Group.objects.all()))
-
-    @mock.patch("guardian.shortcuts.guardian_settings.LEGACY_GLOBAL_PERMS_BY_APP_LABEL", True)
-    def test_legacy_app_label_setting_does_not_warn_for_unaffected_calls(self):
-        perms = self._create_same_app_can_publish_perms()
-        self.user.user_permissions.add(perms[Group])
-        assign_perm("auth.change_group", self.user)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", DeprecationWarning)
-            get_objects_for_user(self.user, "can_publish", klass=Group)
-            get_objects_for_user(self.user, "auth.change_group")
-
     def test_varchar_primary_key(self):
         """
         Verify that the function works when the objects that should be returned

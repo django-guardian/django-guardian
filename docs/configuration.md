@@ -191,29 +191,6 @@ legacy path emits a `DeprecationWarning`.
 
 Defaults to `False`.
 
-## `GUARDIAN_LEGACY_GLOBAL_PERMS_BY_APP_LABEL`
-
-!!! abstract "Added in version 3.5.3"
-
-!!! danger "Deprecated, removed in version 3.6.0"
-
-    This setting re-enables the behaviour fixed in
-    [GHSA-3m3v-3wmf-wr4c](https://github.com/django-guardian/django-guardian/security/advisories/GHSA-3m3v-3wmf-wr4c).
-    Use it only as a short-term migration aid.
-
-Before 3.5.3, `get_objects_for_user` checked global permissions with
-`user.has_perm("<app_label>.<codename>")`, which cannot tell models of the
-same app apart. A user holding a global permission of one model was given
-every object of any other model of the app queried with the same codename.
-Since 3.5.3 a codename that also exists on another model of the app counts
-as global only if the user, directly or through groups, holds it for the
-queried model (or the proxy model being queried).
-
-Set this to `True` to restore the old behaviour. Every call that takes the
-legacy path emits a `DeprecationWarning`.
-
-Defaults to `False`.
-
 ## `GUARDIAN_ANONYMOUS_USER_CACHE_TTL`
 
 !!! abstract "Added in version 3.1.3"

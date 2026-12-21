@@ -589,18 +589,7 @@ def _get_user_global_perms(user: Any, ctype: ContentType, model: type[Model], co
         .filter(Q(pk__in=user.user_permissions.values("pk")) | Q(group__in=user.groups.all()))
         .values_list("codename", flat=True)
     )
-    unscoped_codenames = foreign_codenames - held_codenames
-    if unscoped_codenames and guardian_settings.LEGACY_GLOBAL_PERMS_BY_APP_LABEL:
-        # This feature will be removed in 3.6.0. (GHSA-3m3v-3wmf-wr4c)
-        warnings.warn(
-            "GUARDIAN_LEGACY_GLOBAL_PERMS_BY_APP_LABEL is deprecated and will be removed in 3.6.0. "
-            "It makes get_objects_for_user return every object when the user holds a permission "
-            "with the same codename on another model of the app.",
-            DeprecationWarning,
-            stacklevel=3,
-        )
-        return global_perms
-    return global_perms - unscoped_codenames
+    return global_perms - (foreign_codenames - held_codenames)
 
 
 def get_objects_for_user(
