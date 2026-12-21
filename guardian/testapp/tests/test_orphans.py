@@ -7,7 +7,9 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.management import create_permissions
 from django.contrib.contenttypes.models import ContentType
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from guardian.models import Group
 from guardian.shortcuts import assign_perm
@@ -65,6 +67,74 @@ class OrphanedObjectPermissionsTest(TestCase):
         group_orphans = sum(1 for obj in GroupObjectPermission.objects.all() if obj.content_object is None)
 
         return user_orphans + group_orphans
+
+    def _assign_on_new_objects(self, count, start=0):
+        for i in range(start, start + count):
+            target = ContentType.objects.create(
+                model=f"kept_{self._testMethodName}_{i}", app_label="fake-for-guardian-tests"
+            )
+            assign_perm("change_contenttype", self.user, target)
+            assign_perm("delete_contenttype", self.group, target)
+
+    def _queries_of_cleanup(self, **kwargs):
+        with CaptureQueriesContext(connection) as queries:
+            clean_orphan_obj_perms(**kwargs)
+        return len(queries)
+
+    def test_clean_perms_query_count_does_not_grow_with_permissions(self):
+        # existing objects are looked up per content type, not per permission
+        self._assign_on_new_objects(2)
+        few = self._queries_of_cleanup()
+        few_batched = self._queries_of_cleanup(batch_size=100)
+        self._assign_on_new_objects(18, start=2)
+        self.assertEqual(self._queries_of_cleanup(), few)
+        self.assertEqual(self._queries_of_cleanup(batch_size=100), few_batched)
+
+    def test_clean_perms_keeps_permissions_of_existing_objects_among_orphans(self):
+        self._assign_on_new_objects(3)
+        orphans = self._create_orphan_permissions(count=4)
+        before = self._permission_count()
+        self.assertEqual(clean_orphan_obj_perms(), orphans)
+        self.assertEqual(self._permission_count(), before - orphans)
+        self.assertEqual(self._get_current_orphan_count(), 0)
+
+    def test_clean_perms_keeps_a_permission_the_database_matches_but_python_does_not(self):
+        # A case-insensitive collation finds the object of object_pk "abc" when
+        # its pk is "ABC", as the generic foreign key does; the permission is
+        # no orphan. Simulated here by a pk comparison that never matches.
+        self._assign_on_new_objects(2)
+        orphans = self._create_orphan_permissions(count=2)
+        before = self._permission_count()
+        pk_field = ContentType._meta.pk
+        with patch.object(type(pk_field), "to_python", lambda self, value: f"other-{value}"):
+            self.assertEqual(clean_orphan_obj_perms(), orphans)
+        self.assertEqual(self._permission_count(), before - orphans)
+
+    def test_clean_perms_keeps_permissions_of_a_content_type_without_a_model(self):
+        # A content type whose model is gone (an app out of INSTALLED_APPS, the
+        # wrong settings module, a renamed model) is not proof that its objects
+        # are gone. Each permission is checked as before: the generic foreign
+        # key cannot load it and raises, and nothing is deleted.
+        from django.contrib.auth.models import Permission
+
+        from guardian.models import UserObjectPermission
+
+        stale = ContentType.objects.create(app_label="gone-for-guardian-tests", model="gone")
+        permission = Permission.objects.create(codename="change_gone", name="Can change gone", content_type=stale)
+        UserObjectPermission.objects.bulk_create(
+            [UserObjectPermission(user=self.user, permission=permission, content_type=stale, object_pk="1")]
+        )
+        before = self._permission_count()
+        for batch_size in (None, 10):
+            with self.subTest(batch_size=batch_size):
+                with self.assertRaises(AttributeError):
+                    clean_orphan_obj_perms(batch_size=batch_size)
+                self.assertEqual(self._permission_count(), before)
+
+    def _permission_count(self):
+        from guardian.models import GroupObjectPermission, UserObjectPermission
+
+        return UserObjectPermission.objects.count() + GroupObjectPermission.objects.count()
 
     def test_clean_perms(self):
         # assign obj perms
